@@ -17,6 +17,8 @@ jobs:
           python-version: 3.11
 
       - run: pip install -r requirements.txt pyinstaller
+      # The updater compares this with the latest release tag.
+      - run: Set-Content -Path _version.py -Value "__version__ = '$env:GITHUB_REF_NAME'"
       - run: pyinstaller .spec -y
       # Optionally verify that it works (provided that it does not need user interaction)
       # - run: ./dist/your-code/your-code

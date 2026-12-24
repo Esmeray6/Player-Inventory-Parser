@@ -4,7 +4,7 @@ body {
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    height: 100vh;
+    min-height: 100vh;
     margin: 0;
 }
 
@@ -14,4 +14,20 @@ input[type=file] {
 
 #submitButton {
     margin: 0 0 0 20px;
+}
+
+#updateBanner {
+    margin: 0 20px 40px 20px;
+    text-align: center;
+}
+
+#updateBanner button,
+#updateBanner a {
+    margin-left: 10px;
+}
+
+#version {
+    margin-top: 40px;
+    color: #6c757d;
+    font-size: 0.8rem;
 }

@@ -2,11 +2,12 @@ import os
 import sys
 import tempfile
 
-from flask import Flask, render_template, request
+from flask import Flask, jsonify, render_template, request
 from flask_compress import Compress
 
 from parse import parse_mission
 from rap import RapError
+from updater import UpdateError, __version__, updater
 
 # 0 for DEBUG, 1 for PRODUCTION; override with the SQM_PARSER_MODE env var.
 MODE = int(os.environ.get("SQM_PARSER_MODE", "1"))
@@ -31,6 +32,31 @@ compress.init_app(app)
 
 def error_page(message: str, status: int = 400):
     return render_template("error.html", error_string=message), status
+
+
+@app.context_processor
+def inject_version():
+    return {"app_version": __version__}
+
+
+@app.route("/update/status")
+def update_status():
+    return jsonify(updater.status())
+
+
+@app.route("/update/install", methods=["POST"])
+def update_install():
+    # Browsers can't send this header cross-site without a CORS preflight,
+    # which this app never allows, so other websites can't trigger updates.
+    if request.headers.get("X-Requested-With") != "fetch":
+        return jsonify({"error": "Missing X-Requested-With header"}), 400
+    try:
+        updater.install(exit_app=lambda: os._exit(0))
+    except UpdateError as error:
+        return jsonify({"error": str(error)}), 409
+    except Exception as error:
+        return jsonify({"error": str(error)}), 500
+    return jsonify({"installing": updater.status()["latest"]})
 
 
 @app.route("/")
@@ -78,6 +104,8 @@ def internal_server_error(error: Exception):
 
 
 if __name__ == "__main__":
+    print(f"Inventory Viewer {__version__}")
+    updater.check_in_background()
     if MODE == 0:
         app.run(debug=True, host=host, port=port)
     else:
