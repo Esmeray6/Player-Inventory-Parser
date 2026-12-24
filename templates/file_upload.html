@@ -88,6 +88,19 @@
                   <h6 class="card-subtitle mb-2 text-muted">
                     Radio — {{ value[key].displayName }}
                   </h6>
+                {% elif key == "frequencies" %}
+                  <h6 class="card-subtitle mb-2 text-muted">TFAR frequencies</h6>
+                  {% for kind, label in (("sr", "SR"), ("lr", "LR")) %}
+                    <p style="margin-bottom: 0">
+                      {{ label }} —
+                      {% for channel in value[key][kind] %}
+                        CH{{ channel.channel }}: {{ channel.frequency
+                        }}{{ "," if not loop.last }}
+                      {% else %}
+                        random
+                      {% endfor %}
+                    </p>
+                  {% endfor %}
                 {% elif key == "gps" %}
                   <h6 class="card-subtitle mb-2 text-muted">
                     Terminal — {{ value[key].displayName }}

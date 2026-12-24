@@ -166,3 +166,6 @@ package.json
 **/*.sqm*
 _internal/*
 .vscode/*
+
+# Test missions are fixtures, not user missions
+!tests/fixtures/*.sqm

@@ -11,8 +11,8 @@ jobs:
   run-pyinstaller:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4.1.1
-      - uses: actions/setup-python@v4.7.1
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: 3.11
 
@@ -21,7 +21,7 @@ jobs:
       # Optionally verify that it works (provided that it does not need user interaction)
       # - run: ./dist/your-code/your-code
       - run: Compress-Archive -Path dist/* -Destination SQM_Parser.zip
-      - uses: svenstaro/upload-release-action@2.7.0
+      - uses: svenstaro/upload-release-action@2.11.5
         with:
           file: "SQM_Parser.zip"
           repo_token: ${{ secrets.GITHUB_TOKEN }}
