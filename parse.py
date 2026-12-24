@@ -14,6 +14,8 @@ from typing import Any
 
 import armaclass
 
+import rap
+
 CARGO_NAMES = ("MagazineCargo", "ItemCargo", "WeaponCargo")
 CONTAINERS = ("uniform", "vest", "backpack")
 WEAPONS = ("primaryWeapon", "secondaryWeapon", "handgun")
@@ -514,10 +516,11 @@ def parse_unit(unit: dict, group: dict | None, settings: dict[str, Any]) -> dict
 
 
 def load_mission(sqm_path: str) -> dict:
+    """Read a mission.sqm, binarized or not."""
     with open(sqm_path, "rb") as file:
         raw = file.read()
-    if raw.startswith(b"\0raP"):
-        raise ValueError("mission.sqm is binarized; debinarize it first")
+    if rap.is_rapified(raw):
+        return rap.derapify(raw)
     return armaclass.parse(raw.decode("utf_8_sig", errors="replace"))
 
 

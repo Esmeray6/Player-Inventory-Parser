@@ -1,5 +1,4 @@
 import os
-import subprocess
 import sys
 import tempfile
 
@@ -7,11 +6,7 @@ from flask import Flask, render_template, request
 from flask_compress import Compress
 
 from parse import parse_mission
-
-try:
-    import winreg
-except ImportError:  # not on Windows (development/tests)
-    winreg = None
+from rap import RapError
 
 # 0 for DEBUG, 1 for PRODUCTION; override with the SQM_PARSER_MODE env var.
 MODE = int(os.environ.get("SQM_PARSER_MODE", "1"))
@@ -34,34 +29,8 @@ compress = Compress()
 compress.init_app(app)
 
 
-def get_arma3_tools_installation(*tools_paths: str) -> tuple[bool, str]:
-    """Find a file in the Arma 3 Tools install via the Windows registry."""
-    if winreg is None:
-        return (False, "")
-    try:
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER, "Software\\Bohemia Interactive\\Arma 3 Tools"
-        ) as arma3_tools:
-            tools_path = winreg.QueryValueEx(arma3_tools, "path")[0]
-    except OSError:
-        return (False, "")
-    tool_file_path = os.path.join(tools_path, *tools_paths)
-    if not os.path.exists(tool_file_path):
-        return (False, "")
-    return (True, tool_file_path)
-
-
-def is_binarized(path: str) -> bool:
-    with open(path, "rb") as file:
-        return file.read(4) == b"\0raP"
-
-
 def error_page(message: str, status: int = 400):
     return render_template("error.html", error_string=message), status
-
-
-init_tools_status, init_tools_path = get_arma3_tools_installation()
-print("Arma 3 Tools path:", init_tools_path if init_tools_status else "not available")
 
 
 @app.route("/")
@@ -87,22 +56,11 @@ def file_upload():
             equipment_path = os.path.join(work_dir, "AET_equipment.sqf")
             equipment_file.save(equipment_path)
 
-        # Only binarized missions need Arma 3 Tools; text missions parse as-is.
-        if is_binarized(mission_path):
-            tools_status, tools_path = get_arma3_tools_installation(
-                "CfgConvert", "MissionDerap.bat"
-            )
-            if not tools_status:
-                return error_page(
-                    "This mission.sqm is binarized and Arma 3 Tools could not be found. "
-                    "Install Arma 3 Tools (and launch it once), or save the mission "
-                    "unbinarized in Eden."
-                )
-            subprocess.run([tools_path, mission_path], shell=True, check=False)
-            if is_binarized(mission_path):
-                return error_page("Arma 3 Tools could not debinarize this mission.sqm.")
-
-        mission_name, inventories = parse_mission(mission_path, equipment_path)
+        # Binarized and text missions are both read directly in Python.
+        try:
+            mission_name, inventories = parse_mission(mission_path, equipment_path)
+        except RapError:
+            return error_page("This binarized mission.sqm is corrupt or incomplete.")
 
     return render_template(
         "file_upload.html", mission_name=mission_name, response=inventories

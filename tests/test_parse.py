@@ -132,8 +132,9 @@ def test_settings_parser():
     assert parse.parse_settings('x = {code; more}; y = 2;') == {"x": "{code; more}", "y": 2}
 
 
-def test_binarized_mission_is_rejected(tmp_path):
-    path = tmp_path / "mission.sqm"
-    path.write_bytes(b"\0raP\x00\x00")
-    with pytest.raises(ValueError):
-        parse.parse_mission(str(path))
+def test_binarized_mission_matches_text_mission():
+    # nested_layers_binarized.sqm is nested_layers.sqm binarized by HEMTT.
+    binarized = os.path.join(FIXTURES, "nested_layers_binarized.sqm")
+    assert open(binarized, "rb").read(4) == b"\0raP"
+    assert parse.load_mission(binarized) == parse.load_mission(MISSION)
+    assert parse.parse_mission(binarized, EQUIPMENT) == parse.parse_mission(MISSION, EQUIPMENT)
