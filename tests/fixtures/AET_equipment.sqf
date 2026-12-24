@@ -14,3 +14,7 @@ force force AET_loadout_handler_SET_vestInventory = "[]";
 force force AET_loadout_handler_SET_backpackInventory = "[['ToolKit',1]]";
 force force ace_medical_spontaneousWakeUpChance = 0.05;
 force force ace_common_checkPBOsWhitelist = "['ace_a;b']";
+force force TFAR_SameSRFrequenciesForSide = true;
+force force TFAR_SameLRFrequenciesForSide = false;
+force TFAR_setting_defaultFrequencies_sr_west = "123";
+force TFAR_setting_defaultFrequencies_lr_west = "50,51";

@@ -33,12 +33,6 @@
           <h5 class="card-title" style="margin: 1.25rem 0 1.25rem 1.25rem">
             {{ value.pop("description") }}
           </h5>
-          {% set layer = value.pop("layer", "") %}
-          {% if layer %}
-            <p class="text-muted" style="margin: -1rem 0 1rem 1.25rem">
-              Layer: {{ layer }}
-            </p>
-          {% endif %}
           <ul class="list-group list-group-flush">
             {% for key in value %}
               <li class="list-group-item" id="{{ key }}">
@@ -94,6 +88,19 @@
                   <h6 class="card-subtitle mb-2 text-muted">
                     Radio — {{ value[key].displayName }}
                   </h6>
+                {% elif key == "frequencies" %}
+                  <h6 class="card-subtitle mb-2 text-muted">TFAR frequencies</h6>
+                  {% for kind, label in (("sr", "SR"), ("lr", "LR")) %}
+                    <p style="margin-bottom: 0">
+                      {{ label }} —
+                      {% for channel in value[key][kind] %}
+                        CH{{ channel.channel }}: {{ channel.frequency
+                        }}{{ "," if not loop.last }}
+                      {% else %}
+                        random
+                      {% endfor %}
+                    </p>
+                  {% endfor %}
                 {% elif key == "gps" %}
                   <h6 class="card-subtitle mb-2 text-muted">
                     Terminal — {{ value[key].displayName }}

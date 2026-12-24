@@ -5,6 +5,7 @@ units are picked up no matter how deeply they are nested in Eden layers.
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -51,9 +52,9 @@ with open(data_file, encoding="utf-8") as file:
 
 
 def iter_objects(
-    entities: dict, layers: tuple[str, ...] = ()
-) -> Iterator[tuple[dict, tuple[str, ...]]]:
-    """Yield every Object in an Entities class with the layer path it sits in.
+    entities: dict, group: dict | None = None
+) -> Iterator[tuple[dict, dict | None]]:
+    """Yield every Object in an Entities class with the group it belongs to.
 
     Layers can contain layers to any depth, and groups contain units, so this
     recurses into any child that has its own Entities class, in file order.
@@ -63,13 +64,10 @@ def iter_objects(
             continue  # "items=N;" counters and other plain values
         data_type = entity.get("dataType")
         if data_type == "Object":
-            yield entity, layers
+            yield entity, group
         children = entity.get("Entities")
         if isinstance(children, dict):
-            child_layers = layers
-            if data_type == "Layer":
-                child_layers = layers + (str(entity.get("name", "Unnamed layer")),)
-            yield from iter_objects(children, child_layers)
+            yield from iter_objects(children, entity if data_type == "Group" else group)
 
 
 def is_playable(obj: dict) -> bool:
@@ -251,6 +249,103 @@ def for_everyone(settings: dict[str, Any], slot: str) -> str:
     return NONE
 
 
+def needs_programmer(settings: dict[str, Any], radio: str) -> bool:
+    """Whether the AET loadout handler adds a radio programmer for this radio."""
+    if settings.get(AET_PREFIX + "radioProgrammersIfNeeded_enabled") is False:
+        return False
+    radios = settings.get(AET_PREFIX + "radiosInNeedOfProgrammer")
+    if not isinstance(radios, list):
+        radios = PROGRAMMER_REQUIRED_RADIOS
+    return radio in radios
+
+
+# --------------------------------------------------------------------------
+# TFAR frequencies
+# --------------------------------------------------------------------------
+
+# Channel count and frequency range per radio type, as TFAR's 3DEN
+# attributes pass them to TFAR_fnc_parseFrequenciesInput.
+TFAR_RADIOS = {"sr": (8, 30, 512), "lr": (9, 30, 87)}
+TFAR_SIDES = {"west": "west", "east": "east"}  # everything else -> independent
+
+
+def parse_frequencies(value: Any, kind: str) -> list[str]:
+    """Mirror TFAR_fnc_parseFrequenciesInput: keep in-range numbers, round to 0.1.
+
+    Channels that aren't listed are filled with random frequencies by TFAR,
+    so only the listed ones are returned.
+    """
+    channels, low, high = TFAR_RADIOS[kind]
+    if isinstance(value, (int, float)):
+        values: list = [value]
+    elif isinstance(value, list):
+        values = value
+    elif isinstance(value, str):
+        values = value.replace(" ", "").strip("[]").split(",")
+    else:
+        return []
+    frequencies = []
+    for item in values:
+        try:
+            number = float(str(item).strip("\"'"))
+        except ValueError:
+            continue
+        if low <= number <= high:
+            # TFAR rounds half up and drops ".0" (QTFAR_ROUND_FREQUENCYP).
+            tenths = math.floor(number * 10 + 0.5)
+            frequencies.append(str(tenths // 10) if tenths % 10 == 0 else f"{tenths / 10:.1f}")
+    return frequencies[:channels]
+
+
+def _tfar_attribute(entity: dict | None, kind: str) -> Any:
+    """Value of an entity's TFAR_freq_sr / TFAR_freq_lr Eden attribute."""
+    if not isinstance(entity, dict):
+        return None
+    attributes = entity.get("CustomAttributes", {})
+    if not isinstance(attributes, dict):
+        return None
+    for attribute in attributes.values():
+        if isinstance(attribute, dict) and attribute.get("property") == f"TFAR_freq_{kind}":
+            value = attribute.get("Value", {}).get("data", {}).get("value")
+            return None if value in ("", []) else value
+    return None
+
+
+def uses_tfar(unit: dict, group: dict | None, settings: dict[str, Any], radio: str) -> bool:
+    return (
+        radio.startswith("TFAR_")
+        or any(key.startswith("TFAR_") for key in settings)
+        or any(_tfar_attribute(e, k) is not None for e in (unit, group) for k in TFAR_RADIOS)
+    )
+
+
+def tfar_frequencies(unit: dict, group: dict | None, settings: dict[str, Any]) -> dict:
+    """The SR/LR frequencies TFAR gives a unit at mission start.
+
+    Same order as TFAR_fnc_getDefaultRadioSettings: the unit's own attribute,
+    then its group's, then the side default if "Same frequencies for side" is
+    on; otherwise TFAR picks random frequencies.
+    """
+    side = TFAR_SIDES.get(str(unit.get("side", "")).lower(), "independent")
+    result = {}
+    for kind in TFAR_RADIOS:
+        frequencies: list[str] = []
+        value = _tfar_attribute(unit, kind)
+        if value is None:
+            value = _tfar_attribute(group, kind)
+        if value is not None:
+            frequencies = parse_frequencies(value, kind)
+        elif settings.get(f"TFAR_Same{kind.upper()}FrequenciesForSide") is True:
+            frequencies = parse_frequencies(
+                settings.get(f"TFAR_setting_defaultFrequencies_{kind}_{side}", ""), kind
+            )
+        result[kind] = [
+            {"channel": index, "frequency": frequency}
+            for index, frequency in enumerate(frequencies, start=1)
+        ]
+    return result
+
+
 def extra_container_items(settings: dict[str, Any], container: str) -> list[dict]:
     """Items the AET loadout handler adds to a uniform/vest/backpack."""
     entries = settings.get(f"{AET_PREFIX}{container}Inventory", [])
@@ -359,7 +454,7 @@ def parse_container(container: dict | None, extra_items: list[dict]) -> dict:
     return {**named(container.get("typeName")), "items": items}
 
 
-def parse_unit(unit: dict, layers: tuple[str, ...], settings: dict[str, Any]) -> dict:
+def parse_unit(unit: dict, group: dict | None, settings: dict[str, Any]) -> dict:
     """Format one playable unit's loadout in the shape the template expects."""
     attributes = unit.get("Attributes", {})
     inventory = attributes.get("Inventory", {})
@@ -374,7 +469,7 @@ def parse_unit(unit: dict, layers: tuple[str, ...], settings: dict[str, Any]) ->
 
     radio = slot("radio")
     # Radios that need a programmer get the TFAR MicroDAGR in the watch slot.
-    watch = RADIO_PROGRAMMER if radio in PROGRAMMER_REQUIRED_RADIOS else slot("watch")
+    watch = RADIO_PROGRAMMER if needs_programmer(settings, radio) else slot("watch")
     binocular = inventory.get("binocular")
     binocular_name = (
         binocular.get("name") if isinstance(binocular, dict) else None
@@ -384,7 +479,7 @@ def parse_unit(unit: dict, layers: tuple[str, ...], settings: dict[str, Any]) ->
     description = attributes.get("description") or display_name(unit_type) or "Unknown unit"
 
     # Key order is the display order on the result page.
-    return {
+    loadout = {
         "primaryWeapon": parse_weapon(inventory.get("primaryWeapon")),
         "secondaryWeapon": parse_weapon(inventory.get("secondaryWeapon")),
         "handgun": parse_weapon(inventory.get("handgun")),
@@ -404,8 +499,18 @@ def parse_unit(unit: dict, layers: tuple[str, ...], settings: dict[str, Any]) ->
         "gps": named(slot("gps")),
         "hmd": named(slot("hmd")),
         "description": description,
-        "layer": " / ".join(layers),
     }
+    if uses_tfar(unit, group, settings, radio):
+        frequencies = tfar_frequencies(unit, group, settings)
+        # Insert right after the radio so the card shows them together.
+        keys = list(loadout)
+        index = keys.index("radio") + 1
+        loadout = dict(
+            [(k, loadout[k]) for k in keys[:index]]
+            + [("frequencies", frequencies)]
+            + [(k, loadout[k]) for k in keys[index:]]
+        )
+    return loadout
 
 
 def load_mission(sqm_path: str) -> dict:
@@ -423,8 +528,8 @@ def parse_mission(sqm_path: str, equipment_path: str | None = None):
     mission_name = str(sqm_data.get("sourceName", "")).replace("_", " ")
     entities = sqm_data.get("Mission", {}).get("Entities", {})
     player_inventories = [
-        parse_unit(obj, layers, settings)
-        for obj, layers in iter_objects(entities)
+        parse_unit(obj, group, settings)
+        for obj, group in iter_objects(entities)
         if is_playable(obj)
     ]
     return [mission_name, player_inventories]

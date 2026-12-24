@@ -21,12 +21,13 @@ def by_description(inventories, description):
 def test_finds_playable_units_in_every_layer_depth(result):
     name, inventories = result
     assert name == "Nested Layers Test"
-    assert [(i["description"], i["layer"]) for i in inventories] == [
-        ("Squad Leader@Alpha", ""),
-        ("Rifleman (layer 1)", "Platoon"),
-        ("Medic (layer 2)", "Platoon / Alpha"),
-        ("AT (layer 3)", "Platoon / Alpha / Deep"),
+    assert [i["description"] for i in inventories] == [
+        "Squad Leader@Alpha",  # group at the top level
+        "Rifleman (layer 1)",
+        "Medic (layer 2)",
+        "AT (layer 3)",
     ]
+    assert all("layer" not in i for i in inventories)
 
 
 def test_iter_objects_visits_non_playable_objects_too():
@@ -44,7 +45,7 @@ def test_deeply_nested_layers():
         node = node["Item0"]["Entities"]
     node["Item0"] = {"dataType": "Object", "type": "x", "Attributes": {"isPlayable": 1}}
     found = list(parse.iter_objects(entities))
-    assert len(found) == 1 and len(found[0][1]) == 50
+    assert len(found) == 1 and found[0][1] is None
 
 
 def test_watch_gets_programmer_for_programmer_radios(result):
@@ -78,6 +79,39 @@ def test_weapons(result):
     at = by_description(result[1], "AT (layer 3)")
     assert at["secondaryWeapon"]["firemode"] == "launch_NLAW_F"  # no ":" in firemode
     assert at["handgun"] == {"name": "None", "displayName": None}
+
+
+def freqs(inventory, kind):
+    return [c["frequency"] for c in inventory["frequencies"][kind]]
+
+
+def test_tfar_frequencies(result):
+    leader, rifleman, medic, _ = result[1]
+    assert list(leader).index("frequencies") == list(leader).index("radio") + 1
+    # Unit attribute wins.
+    assert freqs(leader, "sr") == ["70"] and freqs(leader, "lr") == ["77", "76"]
+    assert leader["frequencies"]["lr"][1] == {"channel": 2, "frequency": "76"}
+    # Group attribute; 999 is out of the SR range and dropped like TFAR does.
+    assert freqs(rifleman, "sr") == ["45.3", "46"]  # rounds half up like TFAR
+    # Side default when "same SR frequencies for side" is on; LR is random.
+    assert freqs(medic, "sr") == ["123"] and freqs(medic, "lr") == []
+
+
+def test_no_frequencies_field_without_tfar():
+    _, inventories = parse.parse_mission(MISSION, None)
+    medic = by_description(inventories, "Medic (layer 2)")
+    assert "frequencies" not in medic  # no TFAR radio, settings or attributes
+    leader = by_description(inventories, "Squad Leader@Alpha")
+    assert freqs(leader, "sr") == ["70"]
+
+
+def test_programmer_settings():
+    assert parse.needs_programmer({}, "TFAR_rf7800str")
+    settings = {"AET_loadout_handler_SET_radiosInNeedOfProgrammer": ["TFAR_anprc152"]}
+    assert parse.needs_programmer(settings, "TFAR_anprc152")
+    assert not parse.needs_programmer(settings, "TFAR_rf7800str")
+    settings["AET_loadout_handler_SET_radioProgrammersIfNeeded_enabled"] = False
+    assert not parse.needs_programmer(settings, "TFAR_anprc152")
 
 
 def test_no_equipment_file():
