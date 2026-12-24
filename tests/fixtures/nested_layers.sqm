@@ -1,0 +1,404 @@
+version=54;
+class EditorData
+{
+moveGridStep=1;
+};
+binarizationWanted=0;
+sourceName="Nested_Layers_Test";
+addons[]=
+{
+"A3_Characters_F"
+};
+randomSeed=123;
+class ScenarioData
+{
+author="Sky";
+};
+class Mission
+{
+class Intel
+{
+timeOfChanges=1800.0002;
+};
+class Entities
+{
+items=2;
+class Item0
+{
+dataType="Group";
+side="West";
+class Entities
+{
+items=2;
+class Item0
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={1,2,3};
+};
+side="West";
+flags=7;
+class Attributes
+{
+isPlayer=1;
+description="Squad Leader@Alpha";
+class Inventory
+{
+class primaryWeapon
+{
+name="arifle_MX_F";
+optics="optic_Aco";
+firemode="arifle_MX_F:Single";
+class primaryMuzzleMag
+{
+name="30Rnd_65x39_caseless_mag";
+ammoLeft=30;
+};
+};
+class uniform
+{
+typeName="U_B_CombatUniform_mcam";
+isBackpack=0;
+class MagazineCargo
+{
+items=1;
+class Item0
+{
+name="30Rnd_65x39_caseless_mag";
+count=2;
+ammoLeft=30;
+};
+};
+class ItemCargo
+{
+items=1;
+class Item0
+{
+name="FirstAidKit";
+count=1;
+};
+};
+};
+class vest
+{
+typeName="V_PlateCarrier1_rgr";
+isBackpack=0;
+class MagazineCargo
+{
+items=1;
+class Item0
+{
+name="HandGrenade";
+count=2;
+ammoLeft=1;
+};
+};
+};
+class backpack
+{
+typeName="B_AssaultPack_mcamo";
+isBackpack=1;
+class WeaponCargo
+{
+items=1;
+class Item0
+{
+name="arifle_MX_F";
+optics="optic_Aco";
+class primaryMuzzleMag
+{
+name="30Rnd_65x39_caseless_mag";
+ammoLeft=30;
+};
+count=1;
+};
+};
+};
+class binocular
+{
+name="Binocular";
+};
+map="ItemMap";
+compass="ItemCompass";
+radio="TFAR_anprc152";
+headgear="H_HelmetB";
+};
+};
+class CustomAttributes
+{
+class Attribute0
+{
+property="pitch";
+expression="";
+class Value
+{
+class data
+{
+singleType="STRING";
+value="1";
+};
+};
+};
+class Attribute1
+{
+property="TFAR_freq_sr";
+expression="";
+class Value
+{
+class data
+{
+singleType="STRING";
+value="70";
+};
+};
+};
+class Attribute2
+{
+property="TFAR_freq_lr";
+expression="";
+class Value
+{
+class data
+{
+singleType="STRING";
+value="77,76";
+};
+};
+};
+nAttributes=3;
+};
+id=1;
+type="B_Soldier_SL_F";
+};
+class Item1
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={5,5,0};
+};
+side="West";
+class Attributes
+{
+class Inventory
+{
+headgear="H_HelmetB";
+};
+};
+id=2;
+type="B_Soldier_F";
+};
+};
+class Attributes
+{
+};
+id=0;
+};
+class Item1
+{
+dataType="Layer";
+name="Platoon";
+class Entities
+{
+items=3;
+class Item0
+{
+dataType="Group";
+side="West";
+class Entities
+{
+items=1;
+class Item0
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={1,2,3};
+};
+side="West";
+flags=7;
+class Attributes
+{
+isPlayable=1;
+description="Rifleman (layer 1)";
+class Inventory
+{
+class uniform
+{
+typeName="U_B_CombatUniform_mcam";
+isBackpack=0;
+};
+headgear="H_HelmetB";
+};
+};
+id=12;
+type="B_Soldier_F";
+};
+};
+class Attributes
+{
+};
+class CustomAttributes
+{
+class Attribute0
+{
+property="TFAR_freq_sr";
+expression="";
+class Value
+{
+class data
+{
+singleType="STRING";
+value="[45.25, 46, 999]";
+};
+};
+};
+nAttributes=1;
+};
+id=11;
+};
+class Item1
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={10,10,0};
+};
+side="Empty";
+class Attributes
+{
+};
+id=90;
+type="B_MRAP_01_F";
+};
+class Item2
+{
+dataType="Layer";
+name="Alpha";
+class Entities
+{
+items=2;
+class Item0
+{
+dataType="Group";
+side="West";
+class Entities
+{
+items=1;
+class Item0
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={1,2,3};
+};
+side="West";
+flags=7;
+class Attributes
+{
+isPlayable=1;
+description="Medic (layer 2)";
+class Inventory
+{
+class uniform
+{
+typeName="U_B_CombatUniform_mcam";
+isBackpack=0;
+};
+headgear="H_HelmetB";
+};
+};
+id=22;
+type="B_medic_F";
+};
+};
+class Attributes
+{
+};
+id=21;
+};
+class Item1
+{
+dataType="Layer";
+name="Deep";
+class Entities
+{
+items=1;
+class Item0
+{
+dataType="Group";
+side="West";
+class Entities
+{
+items=2;
+class Item0
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={1,2,3};
+};
+side="West";
+flags=7;
+class Attributes
+{
+isPlayable=1;
+description="AT (layer 3)";
+class Inventory
+{
+class secondaryWeapon
+{
+name="launch_NLAW_F";
+firemode="launch_NLAW_F";
+class primaryMuzzleMag
+{
+name="NLAW_F";
+ammoLeft=1;
+};
+};
+class uniform
+{
+typeName="U_B_CombatUniform_mcam";
+isBackpack=0;
+};
+};
+};
+id=32;
+type="B_soldier_LAT_F";
+};
+class Item1
+{
+dataType="Object";
+class PositionInfo
+{
+position[]={5,5,0};
+};
+side="West";
+class Attributes
+{
+class Inventory
+{
+headgear="H_HelmetB";
+};
+};
+id=33;
+type="B_Soldier_F";
+};
+};
+class Attributes
+{
+};
+id=31;
+};
+};
+id=30;
+};
+};
+id=20;
+};
+};
+id=10;
+};
+};
+};
