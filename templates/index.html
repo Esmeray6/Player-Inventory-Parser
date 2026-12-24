@@ -18,6 +18,13 @@
     />
   </head>
   <body>
+    <div id="updateBanner" class="alert alert-info" role="alert" hidden>
+      <span id="updateText"></span>
+      <button type="button" class="btn btn-sm btn-primary" id="updateButton">
+        Install and restart
+      </button>
+      <a id="updateNotes" href="#" target="_blank" rel="noopener">What's new</a>
+    </div>
     <div class="d-flex flex-column justify-content-center">
       <h1 style="margin-bottom: 50px">Upload a mission.sqm file here</h1>
 
@@ -39,6 +46,7 @@
         />
       </form>
     </div>
+    <footer id="version">Inventory Viewer {{ app_version }}</footer>
     <script
       src="https://code.jquery.com/jquery-3.3.1.slim.min.js"
       integrity="sha384-q8i/X+965DzO0rT7abK41JStQIAqVgRVzpbzo5smXKp4YfRvH+8abtTE1Pi6jizo"
@@ -54,5 +62,84 @@
       integrity="sha384-JjSmVgyd0p3pXB1rRibZUAYoIIy6OrQ6VrjIEaFf/nJGzIxFDsf4x0xIM+B07jRM"
       crossorigin="anonymous"
     ></script>
+    <script>
+      (function () {
+        const banner = document.getElementById("updateBanner");
+        const text = document.getElementById("updateText");
+        const button = document.getElementById("updateButton");
+        const notes = document.getElementById("updateNotes");
+        const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+        async function getStatus() {
+          const response = await fetch("/update/status", { cache: "no-store" });
+          return response.json();
+        }
+
+        function show(message, canInstall) {
+          text.textContent = message;
+          button.hidden = !canInstall;
+          banner.hidden = false;
+        }
+
+        async function poll() {
+          // The startup check runs in the background; wait for it to finish.
+          for (let i = 0; i < 20; i++) {
+            const status = await getStatus();
+            if (!status.enabled) return;
+            if (status.state === "available") {
+              notes.href = status.url;
+              show(
+                `Version ${status.latest} is available (you have ${status.current}). ` +
+                  (status.message ? `Last attempt failed: ${status.message} ` : ""),
+                true
+              );
+              return;
+            }
+            if (status.state !== "checking" && status.state !== "idle") return;
+            await wait(1000);
+          }
+        }
+
+        async function waitForRestart(version) {
+          // The old app exits, the files are swapped, then the new one starts.
+          for (let i = 0; i < 120; i++) {
+            await wait(1000);
+            try {
+              const status = await getStatus();
+              if (status.current === version) {
+                location.reload();
+                return;
+              }
+            } catch (error) {
+              // Not back up yet.
+            }
+          }
+          show(
+            "The app hasn't come back. Check update.log in the app folder and start it again.",
+            false
+          );
+        }
+
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          show("Downloading the update…", false);
+          try {
+            const response = await fetch("/update/install", {
+              method: "POST",
+              headers: { "X-Requested-With": "fetch" },
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error);
+            show(`Installing ${result.installing}. The app will restart in a few seconds…`, false);
+            waitForRestart(result.installing);
+          } catch (error) {
+            button.disabled = false;
+            show(`Update failed: ${error.message} `, true);
+          }
+        });
+
+        poll().catch(() => {});
+      })();
+    </script>
   </body>
 </html>

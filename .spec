@@ -10,7 +10,7 @@ a = Analysis(
         ("templates/", "templates"),
         ("./data_unorganized.json", "."),
     ],
-    hiddenimports=[],
+    hiddenimports=["_version"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
