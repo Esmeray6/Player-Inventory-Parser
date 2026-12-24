@@ -1,605 +1,430 @@
+"""Parse an Arma 3 mission.sqm and return every playable unit's inventory.
+
+Units are found by walking the mission's entity tree recursively, so playable
+units are picked up no matter how deeply they are nested in Eden layers.
+"""
+
 import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from typing import Any
 
 import armaclass
 
 CARGO_NAMES = ("MagazineCargo", "ItemCargo", "WeaponCargo")
+CONTAINERS = ("uniform", "vest", "backpack")
+WEAPONS = ("primaryWeapon", "secondaryWeapon", "handgun")
+WEAPON_ATTACHMENTS = ("flashlight", "muzzle", "optics", "underBarrel")
+MUZZLE_MAGS = ("primaryMuzzleMag", "secondaryMuzzleMag")
 PROGRAMMER_REQUIRED_RADIOS = ["TFAR_anprc154", "TFAR_pnr1000a", "TFAR_rf7800str"]
-# TFAR_COMPATIBLE_RADIOS = [
-#     "gm_radio_r126",
-#     "gm_radio_sem52a",
-#     "vn_o_item_radio_m252",
-#     "vn_b_item_radio_urc10",
-#     "TFAR_anprc148jem",
-#     "TFAR_anprc152",
-#     "TFAR_fadak",
-# ] + PROGRAMMER_REQUIRED_RADIOS
+RADIO_PROGRAMMER = "TFAR_microdagr"
+NONE = "None"
+# When a class name isn't in data_unorganized.json, show the class name
+# instead of "None" so missing entries are easy to spot and add.
+SHOW_CLASSNAME_FOR_UNKNOWN = True
+
+# AET loadout handler "<setting>ForEveryone" prefixes for each inventory slot.
+AET_PREFIX = "AET_loadout_handler_SET_"
+FOR_EVERYONE = {
+    "map": "mapsForEveryone",
+    "compass": "compassesForEveryone",
+    "watch": "handWatchesForEveryone",
+    "radio": "radiosForEveryone",
+    "binocular": "binocularsForEveryone",
+    "gps": "GPSsForEveryone",
+}
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     data_file = os.path.join(sys._MEIPASS, "data_unorganized.json")  # type: ignore
 else:
-    data_file = "data_unorganized.json"
+    data_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_unorganized.json")
 
-with open(data_file) as file:
-    item_data = json.load(file)
+with open(data_file, encoding="utf-8") as file:
+    item_data: dict[str, str] = json.load(file)
 
 
-def parse_mission(sqm_path: str, equipment_path: str):
-    with open(sqm_path, encoding="utf_8_sig") as file:
-        sqm_data = armaclass.parse(file.read())
-    player_inventories = []
-    players = []
-    inventory_data = {}
-    # with open("entity.txt", "w") as file:
-    #     json.dump(sqm_data, file, indent=4, sort_keys=True)
-    # return sqm_data
-    mission_name = sqm_data.get("sourceName", "").replace("_", " ")
-    mission_data = sqm_data.get("Mission", {})
-    entities = mission_data.get("Entities", {})
+# --------------------------------------------------------------------------
+# Mission tree traversal
+# --------------------------------------------------------------------------
 
-    with open(equipment_path) as equipment_file:
-        equipment_code = equipment_file.read()
-    # Regular expression pattern to extract variable assignments
-    pattern = r"force\s+(\w+)\s*=\s*(.*?);"
 
-    # Find all variable assignments using regular expressions
-    matches = (
-        [] if equipment_code == "" else re.findall(pattern, equipment_code, re.DOTALL)
-    )
+def iter_objects(
+    entities: dict, layers: tuple[str, ...] = ()
+) -> Iterator[tuple[dict, tuple[str, ...]]]:
+    """Yield every Object in an Entities class with the layer path it sits in.
 
-    # Dictionary to store parsed variable assignments
-    variables = {}
+    Layers can contain layers to any depth, and groups contain units, so this
+    recurses into any child that has its own Entities class, in file order.
+    """
+    for entity in entities.values():
+        if not isinstance(entity, dict):
+            continue  # "items=N;" counters and other plain values
+        data_type = entity.get("dataType")
+        if data_type == "Object":
+            yield entity, layers
+        children = entity.get("Entities")
+        if isinstance(children, dict):
+            child_layers = layers
+            if data_type == "Layer":
+                child_layers = layers + (str(entity.get("name", "Unnamed layer")),)
+            yield from iter_objects(children, child_layers)
 
-    # Iterate over matches and extract variable names and values
-    for match in matches:
-        variable_name = match[0]
-        variable_value = match[1]
-        # Remove comments from variable values
-        variable_value = re.sub(
-            r"\/\*.*?\*\/|\/\/.*$", "", variable_value, flags=re.MULTILINE
-        )
-        # Parse variable value as Python object
-        parsed_value = None
-        if variable_value.startswith('"[') and variable_value.endswith(']"'):
-            # Handle array values
-            array_items = variable_value[2:-2].split("],")
-            parsed_value = [
-                list(
-                    map(
-                        lambda x: x.strip().strip("\"'"),
-                        item.strip().strip("[]").strip("\"'").split(","),
-                    )
-                )
-                for item in array_items
-            ]
-            # if len(parsed_value) == 1:
-            #     parsed_value = parsed_value[0]  # Unwrap single element arrays
-        else:
-            # Handle other types of values
-            parsed_value = variable_value.strip().strip("\"'")
 
-        if parsed_value == "true":
-            parsed_value = True
-        elif parsed_value == "false":
-            parsed_value = False
-        elif type(parsed_value) is list and len(parsed_value) == 2:
-            parsed_value[1] = (
-                True
-                if parsed_value[1] == "true"
-                else (False if parsed_value[1] == "false" else parsed_value[1])
-            )
-        variables[variable_name] = parsed_value
+def is_playable(obj: dict) -> bool:
+    attributes = obj.get("Attributes", {})
+    return bool(attributes.get("isPlayable", 0) or attributes.get("isPlayer", 0))
 
-    for entity, entity_value in entities.items():
-        # print(f"Entity: {entity}; Entity value: {entity_value}")
-        if (
-            type(entity_value) is not dict
-            or entity_value.get("dataType", "") != "Group"
-        ):
-            if (
-                type(entity_value) is dict
-                and entity_value.get("dataType", "") == "Layer"
-            ):
-                # print(f"Name of entity: {entity}")
-                for layer_entity, layer_entity_value in entity_value.get(
-                    "Entities", {}
-                ).items():
-                    if (
-                        type(layer_entity_value) is dict
-                        and layer_entity_value.get("dataType", "") == "Group"
-                    ):
-                        for group, group_value in layer_entity_value.get(
-                            "Entities", {}
-                        ).items():
-                            if type(group_value) is not dict:
-                                continue
-                            attributes = group_value.get("Attributes", {})
-                            # print(f"Group: {group}; Group value: {group_value.keys()}")
-                            is_playable = bool(attributes.get("isPlayable", 0))
-                            is_player = bool(attributes.get("isPlayer", 0))
-                            if not any((is_playable, is_player)):
-                                continue
-                            players.append(group_value)
+
+# --------------------------------------------------------------------------
+# Equipment file (CBA settings) parsing
+# --------------------------------------------------------------------------
+
+
+class _SqfReader:
+    """Tiny reader for the SQF literals used in CBA settings files."""
+
+    _number = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+    _identifier = re.compile(r"[A-Za-z_]\w*")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.pos = 0
+
+    def at_end(self) -> bool:
+        self.skip_space()
+        return self.pos >= len(self.text)
+
+    def skip_space(self) -> None:
+        text = self.text
+        while self.pos < len(text):
+            if text[self.pos].isspace():
+                self.pos += 1
+            elif text.startswith("//", self.pos):
+                end = text.find("\n", self.pos)
+                self.pos = len(text) if end == -1 else end + 1
+            elif text.startswith("/*", self.pos):
+                end = text.find("*/", self.pos + 2)
+                self.pos = len(text) if end == -1 else end + 2
             else:
+                break
+
+    def peek(self) -> str:
+        self.skip_space()
+        return self.text[self.pos] if self.pos < len(self.text) else ""
+
+    def identifier(self) -> str | None:
+        self.skip_space()
+        match = self._identifier.match(self.text, self.pos)
+        if match is None:
+            return None
+        self.pos = match.end()
+        return match.group()
+
+    def value(self) -> Any:
+        char = self.peek()
+        if char in ('"', "'"):
+            return self.string(char)
+        if char == "[":
+            return self.array()
+        match = self._number.match(self.text, self.pos)
+        if match:
+            self.pos = match.end()
+            number = match.group()
+            return float(number) if any(c in number for c in ".eE") else int(number)
+        word = self.identifier()
+        if word is not None and word.lower() in ("true", "false"):
+            return word.lower() == "true"
+        raise ValueError(f"Unsupported SQF value at offset {self.pos}")
+
+    def string(self, quote: str) -> str:
+        # SQF escapes a quote inside a string by doubling it ("" or '').
+        self.pos += 1
+        parts = []
+        while True:
+            end = self.text.find(quote, self.pos)
+            if end == -1:
+                raise ValueError("Unterminated string")
+            parts.append(self.text[self.pos : end])
+            self.pos = end + 1
+            if self.text.startswith(quote, self.pos):
+                parts.append(quote)
+                self.pos += 1
+            else:
+                return "".join(parts)
+
+    def array(self) -> list:
+        self.pos += 1
+        items: list = []
+        if self.peek() == "]":
+            self.pos += 1
+            return items
+        while True:
+            items.append(self.value())
+            char = self.peek()
+            self.pos += 1
+            if char == "]":
+                return items
+            if char != ",":
+                raise ValueError(f"Expected ',' or ']' at offset {self.pos - 1}")
+
+    def skip_statement(self) -> None:
+        """Skip past the next ';' that isn't inside a string or brackets."""
+        depth = 0
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in ('"', "'"):
+                try:
+                    self.string(char)
+                except ValueError:
+                    self.pos = len(self.text)
+            elif self.text.startswith(("//", "/*"), self.pos):
+                self.skip_space()
+            else:
+                self.pos += 1
+                if char in "{[(":
+                    depth += 1
+                elif char in "}])":
+                    depth = max(depth - 1, 0)
+                elif char == ";" and depth == 0:
+                    return
+
+
+def _unwrap_array_string(value: Any) -> Any:
+    """CBA stores array settings as strings, e.g. "[[""item"",2]]"."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        reader = _SqfReader(value)
+        try:
+            parsed = reader.value()
+            if reader.at_end():
+                return parsed
+        except ValueError:
+            pass
+    return value
+
+
+def parse_settings(code: str) -> dict[str, Any]:
+    """Parse `[force [force]] name = value;` statements from a CBA settings file.
+
+    Lines with or without the `force` prefix are read. Values that aren't
+    plain literals are kept as their raw text.
+    """
+    settings: dict[str, Any] = {}
+    reader = _SqfReader(code)
+    while not reader.at_end():
+        start = reader.pos
+        name = reader.identifier()
+        while name == "force":
+            name = reader.identifier()
+        if name is None or reader.peek() != "=":
+            reader.pos = start
+            reader.skip_statement()
+            continue
+        reader.pos += 1
+        value_start = reader.pos
+        try:
+            value = _unwrap_array_string(reader.value())
+            if reader.peek() not in (";", ""):
+                raise ValueError("Trailing tokens after value")
+            reader.pos += 1
+        except ValueError:
+            reader.pos = value_start
+            reader.skip_statement()
+            value = reader.text[value_start : reader.pos].rstrip(";").strip()
+        settings[name] = value
+    return settings
+
+
+def load_settings(equipment_path: str | None) -> dict[str, Any]:
+    if not equipment_path or not os.path.isfile(equipment_path):
+        return {}
+    with open(equipment_path, encoding="utf_8_sig", errors="replace") as file:
+        return parse_settings(file.read())
+
+
+def for_everyone(settings: dict[str, Any], slot: str) -> str:
+    """The class name the AET loadout handler gives everyone for a slot."""
+    setting = AET_PREFIX + FOR_EVERYONE[slot]
+    if settings.get(setting + "_enabled") is True:
+        return str(settings.get(setting + "_className") or NONE)
+    return NONE
+
+
+def extra_container_items(settings: dict[str, Any], container: str) -> list[dict]:
+    """Items the AET loadout handler adds to a uniform/vest/backpack."""
+    entries = settings.get(f"{AET_PREFIX}{container}Inventory", [])
+    items = []
+    if not isinstance(entries, list):
+        return items
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) < 2:
+            continue
+        try:
+            count = int(float(entry[1]))
+        except (TypeError, ValueError):
+            continue
+        if count > 0:
+            items.append({**named(str(entry[0])), "count": count})
+    return items
+
+
+# --------------------------------------------------------------------------
+# Inventory formatting
+# --------------------------------------------------------------------------
+
+
+def display_name(class_name: str | None) -> str | None:
+    if class_name is None or class_name == NONE:
+        return None
+    name = item_data.get(class_name)
+    if name is None and SHOW_CLASSNAME_FOR_UNKNOWN:
+        return class_name
+    return name
+
+
+def named(class_name: str | None) -> dict:
+    class_name = class_name or NONE
+    return {"name": class_name, "displayName": display_name(class_name)}
+
+
+def parse_magazine(magazine: dict) -> dict:
+    return {
+        **named(magazine.get("name")),
+        "ammoLeft": magazine.get("ammoLeft", magazine.get("count")),
+    }
+
+
+def parse_weapon(weapon: dict | None) -> dict:
+    """Weapon with display names for its magazines and attachments."""
+    if not isinstance(weapon, dict) or not weapon.get("name"):
+        return named(NONE)
+    result = dict(weapon)
+    result.update(named(weapon.get("name")))
+    if isinstance(weapon.get("firemode"), str):
+        # "arifle_MX_F:Single" -> "Single"; keep values without a muzzle prefix.
+        result["firemode"] = weapon["firemode"].rpartition(":")[2]
+    for key in MUZZLE_MAGS:
+        if isinstance(weapon.get(key), dict):
+            result[key] = parse_magazine(weapon[key])
+    for key in WEAPON_ATTACHMENTS:
+        if isinstance(weapon.get(key), str):
+            result[key] = named(weapon[key])
+    return result
+
+
+def _sort_key(item: dict) -> str:
+    return str(item.get("displayName") or item.get("name") or "").casefold()
+
+
+def _merge_stacks(items: list[dict]) -> list[dict]:
+    """Merge plain item stacks with the same class name (2x + 3x -> 5x)."""
+    merged: list[dict] = []
+    stacks: dict[tuple, dict] = {}
+    for item in items:
+        if any(key in item for key in MUZZLE_MAGS + WEAPON_ATTACHMENTS):
+            merged.append(item)  # weapons with mags/attachments stay separate
+            continue
+        key = (item.get("name"), item.get("ammoLeft"))
+        if key in stacks:
+            stacks[key]["count"] = (stacks[key].get("count") or 0) + (item.get("count") or 0)
+        else:
+            stacks[key] = item
+            merged.append(item)
+    return merged
+
+
+def parse_container(container: dict | None, extra_items: list[dict]) -> dict:
+    """Uniform, vest or backpack with its sorted cargo."""
+    container = container if isinstance(container, dict) else {}
+    items = []
+    for cargo_name in CARGO_NAMES:
+        cargo = container.get(cargo_name)
+        if not isinstance(cargo, dict):
+            continue
+        for entry in cargo.values():
+            if not isinstance(entry, dict):
                 continue
-        elif type(entity_value) is dict and entity_value.get("dataType", "") == "Group":
-            for layer_entity, layer_entity_value in entity_value.get(
-                "Entities", {}
-            ).items():
-                if (
-                    type(layer_entity_value) is dict
-                    and layer_entity_value.get("dataType", "") == "Object"
-                ):
-                    if type(layer_entity_value) is not dict:
-                        continue
-                    attributes = layer_entity_value.get("Attributes", {})
-                    # print(f"Group: {group}; Group value: {group_value.keys()}")
-                    is_playable = bool(attributes.get("isPlayable", 0))
-                    is_player = bool(attributes.get("isPlayer", 0))
-                    if not any((is_playable, is_player)):
-                        continue
-                    players.append(layer_entity_value)
-    for player in players:
-        if type(player) is not dict or player.get("dataType", "") != "Object":
-            continue
-        # inventory_data[item_name] = item_value
-        attributes = player.get("Attributes", {})
-        is_playable = bool(attributes.get("isPlayable", 0))
-        is_player = bool(attributes.get("isPlayer", 0))
-        if not any((is_playable, is_player)):
-            continue
-        # print(f"Item class: {player}")
-        description = attributes.get("description", {})
-        inventory = attributes.get("Inventory", {})
+            if cargo_name == "WeaponCargo":
+                item = parse_weapon(entry)
+            else:
+                item = named(entry.get("name"))
+                if cargo_name == "MagazineCargo" and "ammoLeft" in entry:
+                    item["ammoLeft"] = entry["ammoLeft"]
+            if entry.get("count") is not None:
+                item["count"] = entry["count"]
+            items.append(item)
+    items = _merge_stacks(items + extra_items)
+    items.sort(key=_sort_key)
+    return {**named(container.get("typeName")), "items": items}
 
-        inventory = {
-            "primaryWeapon": inventory.get(
-                "primaryWeapon", {"name": "None", "displayName": "None"}
-            ),
-            "secondaryWeapon": inventory.get(
-                "secondaryWeapon", {"name": "None", "displayName": "None"}
-            ),
-            "handgun": inventory.get(
-                "handgun", {"name": "None", "displayName": "None"}
-            ),
-            "uniform": inventory.get(
-                "uniform", {"name": "None", "displayName": "None"}
-            ),
-            "vest": inventory.get("vest", {"name": "None", "displayName": "None"}),
-            "backpack": inventory.get(
-                "backpack", {"name": "None", "displayName": "None"}
-            ),
-            "map": inventory.get(
-                "map",
-                (
-                    variables["AET_loadout_handler_SET_mapsForEveryone_className"]
-                    if variables.get("AET_loadout_handler_SET_mapsForEveryone_enabled")
-                    else "None"
-                ),
-            ),
-            "compass": inventory.get(
-                "compass",
-                (
-                    variables["AET_loadout_handler_SET_compassesForEveryone_className"]
-                    if variables.get(
-                        "AET_loadout_handler_SET_compassesForEveryone_enabled"
-                    )
-                    else "None"
-                ),
-            ),
-            "watch": inventory.get(
-                "watch",
-                (
-                    (
-                        variables[
-                            "AET_loadout_handler_SET_handWatchesForEveryone_className"
-                        ]
-                        if variables.get(
-                            "AET_loadout_handler_SET_handWatchesForEveryone_enabled"
-                        )
-                        else "None"
-                    )
-                    if "TFAR_microdagr" in PROGRAMMER_REQUIRED_RADIOS
-                    else inventory.get(
-                        "radio",
-                        (
-                            variables[
-                                "AET_loadout_handler_SET_radiosForEveryone_className"
-                            ]
-                            if variables.get(
-                                "AET_loadout_handler_SET_radiosForEveryone_enabled"
-                            )
-                            else "None"
-                        ),
-                    )
-                ),
-            ),
-            "goggles": inventory.get("goggles", "None"),
-            "radio": inventory.get(
-                "radio",
-                (
-                    variables["AET_loadout_handler_SET_radiosForEveryone_className"]
-                    if variables.get(
-                        "AET_loadout_handler_SET_radiosForEveryone_enabled"
-                    )
-                    else "None"
-                ),
-            ),
-            "headgear": inventory.get("headgear", "None"),
-            "binocular": inventory.get(
-                "binocular",
-                {
-                    "name": (
-                        variables[
-                            "AET_loadout_handler_SET_binocularsForEveryone_className"
-                        ]
-                        if variables.get(
-                            "AET_loadout_handler_SET_binocularsForEveryone_enabled"
-                        )
-                        else "None"
-                    )
-                },
-            ),
-            "gps": inventory.get(
-                "gps",
-                (
-                    variables["AET_loadout_handler_SET_GPSsForEveryone_className"]
-                    if variables.get("AET_loadout_handler_SET_GPSsForEveryone_enabled")
-                    else "None"
-                ),
-            ),
-            "hmd": inventory.get("hmd", "None"),
-        }
 
-        # Uniform
-        uniform = inventory["uniform"]
-        items = []
-        for cargo in CARGO_NAMES:
-            if cargo in uniform:
-                if "items" in uniform[cargo]:
-                    del uniform[cargo]["items"]
-                for item, item_value in uniform[cargo].items():
-                    if type(item_value) is not dict:
-                        continue
-                    name = item_value.get("name")
-                    item_dict = {"name": name}
-                    if cargo == "WeaponCargo":
-                        if "primaryMuzzleMag" in item_value:
-                            primary_muzzle_mag = item_value["primaryMuzzleMag"]
-                            item_dict["primaryMuzzleMag"] = {
-                                "name": primary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    primary_muzzle_mag.get("name")
-                                ),
-                                "count": primary_muzzle_mag.get("count"),
-                            }
-                        if "secondaryMuzzleMag" in item_value:
-                            primary_muzzle_mag = item_value["secondaryMuzzleMag"]
-                            item_dict["secondaryMuzzleMag"] = {
-                                "name": primary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    primary_muzzle_mag.get("name")
-                                ),
-                                "count": primary_muzzle_mag.get("count"),
-                            }
-                    if name is not None:
-                        display_name = item_data.get(name)
-                        item_dict["displayName"] = display_name
-                    count = item_value.get("count")
-                    if count is not None:
-                        item_dict["count"] = count
-                    items.append(item_dict)
+def parse_unit(unit: dict, layers: tuple[str, ...], settings: dict[str, Any]) -> dict:
+    """Format one playable unit's loadout in the shape the template expects."""
+    attributes = unit.get("Attributes", {})
+    inventory = attributes.get("Inventory", {})
+    if not isinstance(inventory, dict):
+        inventory = {}
 
-        for item_name, item_count in variables.get(
-            "AET_loadout_handler_SET_uniformInventory", []
-        ):
-            if int(item_count) > 0:
-                item_dict = {
-                    "name": item_name,
-                    "displayName": item_data.get(item_name),
-                    "count": item_count,
-                }
-                items.append(item_dict)
+    def slot(name: str) -> str:
+        value = inventory.get(name)
+        if isinstance(value, str) and value:
+            return value
+        return for_everyone(settings, name) if name in FOR_EVERYONE else NONE
 
-        items.sort(key=lambda item: str(item.get("displayName", item.get("name", ""))))
-        inventory["uniform"] = {
-            "name": uniform.get("typeName"),
-            "items": items,
-            "displayName": item_data.get(inventory["uniform"].get("typeName")),
-        }
+    radio = slot("radio")
+    # Radios that need a programmer get the TFAR MicroDAGR in the watch slot.
+    watch = RADIO_PROGRAMMER if radio in PROGRAMMER_REQUIRED_RADIOS else slot("watch")
+    binocular = inventory.get("binocular")
+    binocular_name = (
+        binocular.get("name") if isinstance(binocular, dict) else None
+    ) or for_everyone(settings, "binocular")
 
-        # Vest
-        vest = inventory["vest"]
-        items = []
-        for cargo in CARGO_NAMES:
-            if cargo in vest:
-                if "items" in vest[cargo]:
-                    del vest[cargo]["items"]
-                for item, item_value in vest[cargo].items():
-                    if type(item_value) is not dict:
-                        continue
-                    if type(item_value) is not dict:
-                        continue
-                    name = item_value.get("name")
-                    item_dict = {"name": name}
-                    if cargo == "WeaponCargo":
-                        if "primaryMuzzleMag" in item_value:
-                            primary_muzzle_mag = item_value["primaryMuzzleMag"]
-                            item_dict["primaryMuzzleMag"] = {
-                                "name": primary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    primary_muzzle_mag.get("name")
-                                ),
-                                "count": primary_muzzle_mag.get("count"),
-                            }
-                        if "secondaryMuzzleMag" in item_value:
-                            primary_muzzle_mag = item_value["secondaryMuzzleMag"]
-                            item_dict["secondaryMuzzleMag"] = {
-                                "name": primary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    primary_muzzle_mag.get("name")
-                                ),
-                                "count": primary_muzzle_mag.get("count"),
-                            }
-                    if name is not None:
-                        display_name = item_data.get(name)
-                        item_dict["displayName"] = display_name
-                    count = item_value.get("count")
-                    if count is not None:
-                        item_dict["count"] = count
-                    items.append(item_dict)
+    unit_type = unit.get("type")
+    description = attributes.get("description") or display_name(unit_type) or "Unknown unit"
 
-        for item_name, item_count in variables.get(
-            "AET_loadout_handler_SET_vestInventory", []
-        ):
-            if int(item_count) > 0:
-                item_dict = {
-                    "name": item_name,
-                    "displayName": item_data.get(item_name),
-                    "count": item_count,
-                }
-                items.append(item_dict)
-
-        items.sort(key=lambda item: str(item.get("displayName", item.get("name", ""))))
-        inventory["vest"] = {
-            "name": vest.get("typeName"),
-            "items": items,
-            "displayName": item_data.get(inventory["vest"].get("typeName")),
-        }
-
-        # Backpack
-        backpack = inventory["backpack"]
-        items = []
-        for cargo in CARGO_NAMES:
-            if cargo in backpack:
-                if "items" in backpack[cargo]:
-                    del backpack[cargo]["items"]
-                for item, item_value in backpack[cargo].items():
-                    if type(item_value) is not dict:
-                        continue
-                    name = item_value.get("name")
-                    item_dict = {"name": name}
-                    if cargo == "WeaponCargo":
-                        if "primaryMuzzleMag" in item_value:
-                            primary_muzzle_mag = item_value["primaryMuzzleMag"]
-                            item_dict["primaryMuzzleMag"] = {
-                                "name": primary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    primary_muzzle_mag.get("name")
-                                ),
-                                "ammoLeft": primary_muzzle_mag.get("ammoLeft"),
-                            }
-                        if "secondaryMuzzleMag" in item_value:
-                            secondary_muzzle_mag = item_value["secondaryMuzzleMag"]
-                            item_dict["secondaryMuzzleMag"] = {
-                                "name": secondary_muzzle_mag.get("name"),
-                                "displayName": item_data.get(
-                                    secondary_muzzle_mag.get("name")
-                                ),
-                                "ammoLeft": secondary_muzzle_mag.get("ammoLeft"),
-                            }
-                    if name is not None:
-                        display_name = item_data.get(name)
-                        item_dict["displayName"] = display_name
-                    count = item_value.get("count")
-                    if count is not None:
-                        item_dict["count"] = count
-                    items.append(item_dict)
-
-        for item_name, item_count in variables.get(
-            "AET_loadout_handler_SET_backpackInventory", []
-        ):
-            if int(item_count) > 0:
-                item_dict = {
-                    "name": item_name,
-                    "displayName": item_data.get(item_name),
-                    "count": item_count,
-                }
-                items.append(item_dict)
-
-        items.sort(key=lambda item: str(item.get("displayName", item.get("name", ""))))
-        inventory["backpack"] = {
-            "name": backpack.get("typeName"),
-            "items": items,
-            "displayName": item_data.get(inventory["backpack"].get("typeName")),
-        }
-
-        if inventory.get("primaryWeapon"):
-            if "firemode" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["firemode"] = inventory["primaryWeapon"][
-                    "firemode"
-                ].split(":")[1]
-            inventory["primaryWeapon"]["name"] = inventory["primaryWeapon"].get("name")
-            inventory["primaryWeapon"]["displayName"] = item_data.get(
-                inventory["primaryWeapon"].get("name")
+    # Key order is the display order on the result page.
+    return {
+        "primaryWeapon": parse_weapon(inventory.get("primaryWeapon")),
+        "secondaryWeapon": parse_weapon(inventory.get("secondaryWeapon")),
+        "handgun": parse_weapon(inventory.get("handgun")),
+        **{
+            container: parse_container(
+                inventory.get(container), extra_container_items(settings, container)
             )
-            if "primaryMuzzleMag" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["primaryMuzzleMag"]["displayName"] = (
-                    item_data.get(
-                        inventory["primaryWeapon"]["primaryMuzzleMag"]["name"]
-                    )
-                )
-            if "secondaryMuzzleMag" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["secondaryMuzzleMag"]["displayName"] = (
-                    item_data.get(
-                        inventory["primaryWeapon"]["secondaryMuzzleMag"]["name"]
-                    )
-                )
-            if "flashlight" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["flashlight"] = {
-                    "name": inventory["primaryWeapon"]["flashlight"],
-                    "displayName": item_data.get(
-                        inventory["primaryWeapon"]["flashlight"]
-                    ),
-                }
-            if "muzzle" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["muzzle"] = {
-                    "name": inventory["primaryWeapon"]["muzzle"],
-                    "displayName": item_data.get(inventory["primaryWeapon"]["muzzle"]),
-                }
-            if "optics" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["optics"] = {
-                    "name": inventory["primaryWeapon"]["optics"],
-                    "displayName": item_data.get(inventory["primaryWeapon"]["optics"]),
-                }
-            if "underBarrel" in inventory["primaryWeapon"]:
-                inventory["primaryWeapon"]["underBarrel"] = {
-                    "name": inventory["primaryWeapon"]["underBarrel"],
-                    "displayName": item_data.get(
-                        inventory["primaryWeapon"]["underBarrel"]
-                    ),
-                }
-        if inventory.get("handgun", {}).get("name", "") != "":
-            if "firemode" in inventory["handgun"]:
-                inventory["handgun"]["firemode"] = inventory["handgun"][
-                    "firemode"
-                ].split(":")[1]
-            inventory["handgun"]["name"] = inventory["handgun"].get("name")
-            inventory["handgun"]["displayName"] = item_data.get(
-                inventory["handgun"].get("name")
-            )
-            if "primaryMuzzleMag" in inventory["handgun"]:
-                inventory["handgun"]["primaryMuzzleMag"]["displayName"] = item_data.get(
-                    inventory["handgun"]["primaryMuzzleMag"]["name"]
-                )
-            if "secondaryMuzzleMag" in inventory["handgun"]:
-                inventory["handgun"]["secondaryMuzzleMag"]["displayName"] = (
-                    item_data.get(inventory["handgun"]["secondaryMuzzleMag"]["name"])
-                )
-            if "flashlight" in inventory["handgun"]:
-                inventory["handgun"]["flashlight"] = {
-                    "name": inventory["handgun"]["flashlight"],
-                    "displayName": item_data.get(inventory["handgun"]["flashlight"]),
-                }
-            if "muzzle" in inventory["handgun"]:
-                inventory["handgun"]["muzzle"] = {
-                    "name": inventory["handgun"]["muzzle"],
-                    "displayName": item_data.get(inventory["handgun"]["muzzle"]),
-                }
-            if "optics" in inventory["handgun"]:
-                inventory["handgun"]["optics"] = {
-                    "name": inventory["handgun"]["optics"],
-                    "displayName": item_data.get(inventory["handgun"]["optics"]),
-                }
-            if "underBarrel" in inventory["handgun"]:
-                inventory["handgun"]["underBarrel"] = {
-                    "name": inventory["handgun"]["underBarrel"],
-                    "displayName": item_data.get(inventory["handgun"]["underBarrel"]),
-                }
-        if inventory.get("secondaryWeapon"):
-            if "firemode" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["firemode"] = inventory["secondaryWeapon"][
-                    "firemode"
-                ].split(":")[1]
-            inventory["secondaryWeapon"]["name"] = inventory["secondaryWeapon"].get(
-                "name"
-            )
-            inventory["secondaryWeapon"]["displayName"] = item_data.get(
-                inventory["secondaryWeapon"].get("name")
-            )
-            if "primaryMuzzleMag" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["primaryMuzzleMag"]["displayName"] = (
-                    item_data.get(
-                        inventory["secondaryWeapon"]["primaryMuzzleMag"]["name"]
-                    )
-                )
-            if "secondaryMuzzleMag" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["secondaryMuzzleMag"]["displayName"] = (
-                    item_data.get(
-                        inventory["secondaryWeapon"]["secondaryMuzzleMag"]["name"]
-                    )
-                )
-            if "flashlight" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["flashlight"] = {
-                    "name": inventory["secondaryWeapon"]["flashlight"],
-                    "displayName": item_data.get(
-                        inventory["secondaryWeapon"]["flashlight"]
-                    ),
-                }
-            if "muzzle" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["muzzle"] = {
-                    "name": inventory["secondaryWeapon"]["muzzle"],
-                    "displayName": item_data.get(
-                        inventory["secondaryWeapon"]["muzzle"]
-                    ),
-                }
-            if "optics" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["optics"] = {
-                    "name": inventory["secondaryWeapon"]["optics"],
-                    "displayName": item_data.get(
-                        inventory["secondaryWeapon"]["optics"]
-                    ),
-                }
-            if "underBarrel" in inventory["secondaryWeapon"]:
-                inventory["secondaryWeapon"]["underBarrel"] = {
-                    "name": inventory["secondaryWeapon"]["underBarrel"],
-                    "displayName": item_data.get(
-                        inventory["secondaryWeapon"]["underBarrel"]
-                    ),
-                }
-        if inventory.get("headgear", "None") != "None":
-            inventory["headgear"] = {
-                "name": inventory["headgear"],
-                "displayName": item_data.get(inventory["headgear"]),
-            }
-        inventory["binocular"]["displayName"] = item_data.get(
-            inventory["binocular"].get("name")
-        )
-        inventory["compass"] = {
-            "name": inventory["compass"],
-            "displayName": item_data.get(inventory["compass"]),
-        }
-        inventory["gps"] = {
-            "name": inventory["gps"],
-            "displayName": item_data.get(inventory["gps"]),
-        }
-        inventory["map"] = {
-            "name": inventory["map"],
-            "displayName": item_data.get(inventory["map"]),
-        }
-        inventory["radio"] = {
-            "name": inventory["radio"],
-            "displayName": item_data.get(inventory["radio"]),
-        }
-        inventory["watch"] = {
-            "name": inventory["watch"],
-            "displayName": item_data.get(inventory["watch"]),
-        }
-        inventory["goggles"] = {
-            "name": inventory["goggles"],
-            "displayName": item_data.get(inventory["goggles"]),
-        }
-        inventory["hmd"] = {
-            "name": inventory["hmd"],
-            "displayName": item_data.get(inventory["hmd"]),
-        }
+            for container in CONTAINERS
+        },
+        "map": named(slot("map")),
+        "compass": named(slot("compass")),
+        "watch": named(watch),
+        "goggles": named(slot("goggles")),
+        "radio": named(radio),
+        "headgear": named(slot("headgear")),
+        "binocular": named(binocular_name),
+        "gps": named(slot("gps")),
+        "hmd": named(slot("hmd")),
+        "description": description,
+        "layer": " / ".join(layers),
+    }
 
-        inventory["description"] = description
-        player_inventories.append(inventory)
+
+def load_mission(sqm_path: str) -> dict:
+    with open(sqm_path, "rb") as file:
+        raw = file.read()
+    if raw.startswith(b"\0raP"):
+        raise ValueError("mission.sqm is binarized; debinarize it first")
+    return armaclass.parse(raw.decode("utf_8_sig", errors="replace"))
+
+
+def parse_mission(sqm_path: str, equipment_path: str | None = None):
+    """Return [mission name, list of playable unit inventories]."""
+    sqm_data = load_mission(sqm_path)
+    settings = load_settings(equipment_path)
+    mission_name = str(sqm_data.get("sourceName", "")).replace("_", " ")
+    entities = sqm_data.get("Mission", {}).get("Entities", {})
+    player_inventories = [
+        parse_unit(obj, layers, settings)
+        for obj, layers in iter_objects(entities)
+        if is_playable(obj)
+    ]
     return [mission_name, player_inventories]
-
-
-# with open("output.sqm", "w") as output:
-#     output.write(sqm_json)
